@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, panic, process, thread};
 
+use eframe::egui_wgpu::WgpuSetup;
+use eframe::wgpu::Backends;
 use eframe::{App, Frame, NativeOptions};
 use egui::{Color32, Context, CursorIcon, Ui, ViewportBuilder, ViewportCommand, ViewportId};
 
@@ -96,7 +98,7 @@ impl App for ShowWindow {
         }
         self.show.ui(ui);
         if self.disturbed.swap(false, Ordering::Relaxed) {
-            self.show.disturb();
+            self.show.disturb("the mouse on a black screen");
         }
         if self.show.leaving {
             self.leave(ui.ctx());
@@ -128,6 +130,24 @@ fn start_log(folder: &Path) {
     }
 }
 
+/// A window with the program's name and icon.
+fn window(title: impl Into<String>) -> ViewportBuilder {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the icon is a PNG file");
+    ViewportBuilder::default().with_title(title).with_icon(icon)
+}
+
+/// Options for a window. Windows draws with DirectX, because Vulkan drivers may take over the whole display for a full
+/// screen window, which turns it black for seconds and can switch HDR.
+fn options(viewport: ViewportBuilder) -> NativeOptions {
+    let mut options = NativeOptions { viewport, ..NativeOptions::default() };
+    if cfg!(windows)
+        && let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::DX12);
+    }
+    options
+}
+
 fn main() -> eframe::Result {
     // Windows starts a screensaver with /s to show it, /c to change its settings and /p for a tiny preview.
     let request = env::args().nth(1).unwrap_or_default().to_lowercase();
@@ -143,13 +163,16 @@ fn main() -> eframe::Result {
     if request.starts_with('s') && !settings.photo_folder.as_os_str().is_empty() {
         start_log(&local);
         log::info!("showing {}", settings.photo_folder.display());
-        let viewport = ViewportBuilder::default().with_title(NAME).with_fullscreen(true).with_decorations(false);
-        let options = NativeOptions { viewport, ..NativeOptions::default() };
+        let viewport = window(NAME).with_fullscreen(true).with_decorations(false);
         let today = chrono::Local::now().date_naive();
-        return eframe::run_native(
+        let result = eframe::run_native(
             NAME,
-            options,
+            options(viewport),
             Box::new(move |cc| {
+                if let Some(graphics) = &cc.wgpu_render_state {
+                    let info = graphics.adapter.get_info();
+                    log::info!("drawing with {} and {:?}, driver {}", info.name, info.backend, info.driver_info);
+                }
                 let show = Show::new(settings, &local, today, &cc.egui_ctx);
                 Ok(Box::new(ShowWindow {
                     show,
@@ -159,9 +182,13 @@ fn main() -> eframe::Result {
                 }))
             }),
         );
+        if let Err(e) = &result {
+            log::error!("cannot draw: {e}");
+        }
+        return result;
     }
-    let viewport = ViewportBuilder::default().with_title(format!("{NAME} settings")).with_inner_size([680.0, 760.0]);
-    let options = NativeOptions { viewport, centered: true, ..NativeOptions::default() };
+    let viewport = window(format!("{NAME} settings")).with_inner_size([680.0, 760.0]);
+    let options = NativeOptions { centered: true, ..options(viewport) };
     eframe::run_native(
         NAME,
         options,

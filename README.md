@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" width="96" alt="">
+
 # Photos Screensaver
 
 A screensaver that shows your best photos and lets you rate them. It runs on Windows, and as a full-screen program on

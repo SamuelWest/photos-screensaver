@@ -135,7 +135,9 @@ pub struct Show {
     info: Info,
     help: bool,
     mouse: Option<Pos2>,
+    /// When the windows opened, or the display last changed.
     started: Instant,
+    screen: Rect,
     pub leaving: bool,
 }
 
@@ -186,12 +188,19 @@ impl Show {
             help: false,
             mouse: None,
             started: Instant::now(),
+            screen: Rect::NOTHING,
             leaving: false,
         }
     }
 
     pub fn ui(&mut self, ui: &Ui) {
         let screen = ui.ctx().viewport_rect();
+        if self.screen != screen {
+            let scale = ui.ctx().pixels_per_point();
+            log::info!("the screen is {} x {} at scale {scale}", screen.width() * scale, screen.height() * scale);
+            // A display that changes its mode can move the mouse.
+            (self.screen, self.started) = (screen, Instant::now());
+        }
         self.handle_input(ui);
         self.collect_photos();
         self.collect_pictures(ui.ctx());
@@ -201,8 +210,11 @@ impl Show {
     }
 
     /// Ends the screensaver, but not the viewer. Opening the windows itself causes some input, which is ignored.
-    pub fn disturb(&mut self) {
-        self.leaving |= self.mode == Mode::Screensaver && self.started.elapsed() > OPENING;
+    pub fn disturb(&mut self, cause: &str) {
+        if self.mode == Mode::Screensaver && self.started.elapsed() > OPENING && !self.leaving {
+            log::info!("ended by {cause}");
+            self.leaving = true;
+        }
     }
 
     fn collect_photos(&mut self) {
@@ -355,13 +367,13 @@ impl Show {
                     if self.started.elapsed() < OPENING {
                         self.mouse = Some(position);
                     } else if self.mouse.get_or_insert(position).distance(position) > MOVEMENT {
-                        self.disturb();
+                        self.disturb("mouse movement");
                     }
                 }
                 Event::PointerButton { pressed: true, .. } | Event::MouseWheel { .. } | Event::Touch { .. }
                     if self.mode == Mode::Screensaver =>
                 {
-                    self.disturb()
+                    self.disturb("a click, wheel or touch")
                 }
                 _ => {}
             }
@@ -413,8 +425,11 @@ impl Show {
                 self.mode = Mode::SideBySide;
                 self.flash("Press Left or Right for the better photo", Align2::CENTER_CENTER);
             }
-            Key::Escape => self.leaving = true,
-            _ => self.disturb(),
+            Key::Escape => {
+                log::info!("ended by Escape");
+                self.leaving = true;
+            }
+            _ => self.disturb(&format!("the {key:?} key")),
         }
     }
 
@@ -893,6 +908,11 @@ mod tests {
         harness.hover_at(pos2(504.0, 100.0));
         harness.step();
         assert!(!harness.state().as_ref().unwrap().leaving, "a nudge is ignored");
+        harness.set_size(Vec2::new(900.0, 500.0));
+        harness.hover_at(pos2(560.0, 100.0));
+        harness.step();
+        assert!(!harness.state().as_ref().unwrap().leaving, "a change of the display is ignored");
+        harness.state_mut().as_mut().unwrap().started -= Duration::from_secs(2);
         harness.hover_at(pos2(540.0, 100.0));
         harness.step();
         assert!(harness.state().as_ref().unwrap().leaving);
