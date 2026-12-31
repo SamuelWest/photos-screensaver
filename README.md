@@ -55,8 +55,14 @@ not say which way is up.
 
 ## Scores
 
-`facet-scores.parquet` belongs at the top of the photo folder. Facet writes it with
-`python database.py --export-viewer-scores PHOTO_FOLDER/facet-scores.parquet`, and any other program can too:
+`facet-scores.parquet` belongs at the top of the photo folder. To write it from Facet's database, run this in Facet's
+folder with Facet's Python:
+
+```bash
+python path/to/photos-screensaver/scripts/facet/export_scores.py PHOTO_FOLDER
+```
+
+Any other program can write the file too:
 
 | Column               | Type         | Content                                                                       |
 | -------------------- | ------------ | ----------------------------------------------------------------------------- |
@@ -87,9 +93,28 @@ never changed.
 To bring the ratings into Facet, run this in Facet's folder:
 
 ```bash
-python path/to/photos-screensaver/import_ratings.py PHOTO_FOLDER
+python path/to/photos-screensaver/scripts/facet/import_ratings.py PHOTO_FOLDER
 ```
 
 A like becomes a favourite, a dislike a rejection, and a comparison a vote. Facet then updates its "My Taste" score and
 writes a new scores file. The imported lines move to `facet-scores.imported.jsonl`. Add "My Taste" to the list in the
 settings to use it.
+
+## Scoring photos while the PC is free
+
+`scripts/facet` holds a scheduled task for a Windows PC that runs Facet. It scores photos while nobody uses the PC, and
+writes a new scores file every hour that a scan runs. Copy `.env.example` to `.env`, fill in both folders, and
+double-click a shortcut:
+
+| Shortcut                    | What it does                                                        |
+| --------------------------- | ------------------------------------------------------------------- |
+| `Create or update task.cmd` | Creates the task and starts it. Run it again after changing `.env`  |
+| `Show task.cmd`             | Says what the scan is doing now, or why it waits                    |
+| `Pause scan.cmd`            | Stops the scan for 6 hours, or until `Resume scan.cmd`              |
+| `Resume scan.cmd`           | Ends a pause                                                        |
+| `Delete task.cmd`           | Stops the scan and removes the task. Scores, settings and logs stay |
+
+- The scan starts after 10 minutes without mouse or keyboard use, if other programs left the graphics card free for 5
+  minutes. It stops when somebody is back, or when another program keeps the graphics card busy.
+- The task starts when you sign in, because only then can it reach a network share.
+- `local/jobs.txt` can list the folders to scan first, one per line. Without it, the scan covers the whole photo folder.

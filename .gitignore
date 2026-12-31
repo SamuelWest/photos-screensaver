@@ -1,2 +1,5 @@
 /target
 /temp
+/scripts/facet/.env
+/scripts/facet/local
+__pycache__

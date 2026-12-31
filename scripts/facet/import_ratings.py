@@ -13,7 +13,6 @@ from pathlib import Path
 RATINGS = 'facet-scores.ratings.jsonl'
 IMPORTING = 'facet-scores.importing.jsonl'
 IMPORTED = 'facet-scores.imported.jsonl'
-SCORES = 'facet-scores.parquet'
 LABELS = {
     'like': 'is_favorite = 1, is_rejected = 0',
     'dislike': 'is_rejected = 1, is_kept = 0, star_rating = 0, is_favorite = 0',
@@ -86,7 +85,7 @@ def main() -> None:
     subprocess.run([sys.executable, 'facet.py', '--sync-label-comparisons'], check=True)
     # Facet declines to learn from too few ratings; they stay in its database for the next time.
     subprocess.run([sys.executable, 'facet.py', '--train-ranker'], check=False)
-    subprocess.run([sys.executable, 'database.py', '--export-viewer-scores', str(folder / SCORES)], check=True)
+    subprocess.run([sys.executable, Path(__file__).with_name('export_scores.py'), folder], check=True)
     with (folder / IMPORTED).open('ab') as imported:
         imported.write(importing.read_bytes())
     importing.unlink()

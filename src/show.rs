@@ -292,8 +292,9 @@ impl Show {
             }
             return;
         }
-        if !self.paused {
-            for shown in [&mut self.shown, &mut self.before].into_iter().flatten() {
+        for shown in [&mut self.shown, &mut self.before].into_iter().flatten() {
+            // A photo chosen during a pause still has to fade in, or the one before it stays on the screen.
+            if !self.paused || shown.seconds < FADE {
                 shown.seconds += dt;
             }
         }
@@ -510,10 +511,7 @@ impl Show {
             self.draw_waiting(ui, &painter, screen);
         }
         let moving = self.mode != Mode::SideBySide
-            && !self.paused
-            && self.shown.is_some()
-            && (self.settings.zoom
-                || self.before.is_some() && self.shown.as_ref().is_some_and(|shown| shown.seconds < FADE));
+            && self.shown.as_ref().is_some_and(|shown| shown.seconds < FADE || self.settings.zoom && !self.paused);
         if moving || self.symbol.is_some() || self.choice.is_some() {
             ui.ctx().request_repaint();
         } else {
@@ -844,6 +842,9 @@ mod tests {
         press(&mut harness, Key::ArrowLeft);
         until(&mut harness, |show| show.arrived);
         assert_eq!(showing(&harness), "Lake/tall.jpg");
+        harness.run_steps(12);
+        let seconds = harness.state().as_ref().unwrap().shown.as_ref().unwrap().seconds;
+        assert!((FADE..FADE + 0.2).contains(&seconds), "the photo fades in and then stands still, not at {seconds}");
     }
 
     #[test]
