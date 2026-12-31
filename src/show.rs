@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use egui::{
     TextureOptions, Ui, Vec2, pos2, vec2,
 };
 
+use crate::history;
 use crate::library::{self, Metric, Photo, SCORES_FILE, Turn};
 use crate::loader::{Loader, Picture, Target};
 use crate::ratings::{self, Action, Ratings, Winner};
@@ -99,6 +100,8 @@ struct Shown {
 
 pub struct Show {
     settings: Settings,
+    /// The folder for this program's own files.
+    local: PathBuf,
     today: NaiveDate,
     found: mpsc::Receiver<Found>,
     loader: Loader,
@@ -156,6 +159,7 @@ impl Show {
             loader: Loader::new(&settings.photo_folder, ctx),
             ratings: Ratings::new(local, &settings.photo_folder),
             settings,
+            local: local.to_owned(),
             today,
             found,
             metrics: Vec::new(),
@@ -216,7 +220,8 @@ impl Show {
                     self.order.extend(library::play_order(&self.photos, first, true));
                     let reached = (self.at + 1 + self.settings.ahead).min(self.order.len());
                     let mut later = self.order.split_off(reached);
-                    later.sort_by_cached_key(|_| rand::random::<u64>());
+                    // Positive numbers sort by their bits.
+                    later.sort_by_cached_key(|turn| self.photos[turn.photo].draw().to_bits());
                     self.order.append(&mut later);
                 }
                 Found::Problem(problem) => self.problem = Some(problem),
@@ -302,6 +307,9 @@ impl Show {
             let outwards = self.shown.as_ref().is_some_and(|shown| !shown.outwards);
             self.before = self.shown.replace(Shown { turn: self.order[self.at].clone(), seconds: 0.0, outwards });
             self.arrived = true;
+            if let Err(e) = history::add(&self.local, &self.photos[self.order[self.at].photo].path) {
+                log::warn!("cannot note which photo is shown: {e}");
+            }
         }
     }
 
@@ -628,6 +636,13 @@ impl Show {
 fn find_photos(settings: &Settings, local: &Path, today: NaiveDate, send: impl Fn(Found)) -> io::Result<()> {
     let root = &settings.photo_folder;
     let disliked = ratings::disliked(local, root);
+    let history = history::load(local);
+    let with_history = |mut photos: Vec<Photo>| {
+        for photo in &mut photos {
+            photo.shown = history.get(&photo.path).copied();
+        }
+        photos
+    };
     let scored = match library::read_scores(&root.join(SCORES_FILE)) {
         _ if !settings.facet => None,
         Ok(scored) => Some(scored),
@@ -635,12 +650,12 @@ fn find_photos(settings: &Settings, local: &Path, today: NaiveDate, send: impl F
         Err(e) => return Err(e),
     };
     if let Some((metrics, photos)) = scored {
-        let photos = library::choose(photos, &metrics, settings, &disliked);
+        let photos = with_history(library::choose(photos, &metrics, settings, &disliked));
         let order = library::show_order(&photos, settings, today);
         send(Found::Scored(metrics, photos, order));
     } else {
         library::walk(root, |photos| {
-            let photos = library::choose(photos, &[], settings, &disliked);
+            let photos = with_history(library::choose(photos, &[], settings, &disliked));
             if !photos.is_empty() {
                 send(Found::Photos(photos));
             }
@@ -692,12 +707,16 @@ fn picture(painter: &Painter, clip: Rect, texture: &TextureHandle, rect: Rect, b
     painter.with_clip_rect(clip).add(Shape::mesh(mesh));
 }
 
-/// White text with a dark edge, readable on any photo.
+/// White text with a soft shadow, readable on any photo.
 fn label(painter: &Painter, at: Pos2, align: Align2, text: &str, size: f32, alpha: f32) {
     let font = FontId::proportional(size);
-    let edge = (size * 0.05).max(1.0);
-    for offset in [vec2(edge, edge), vec2(-edge, edge), vec2(edge, -edge), vec2(-edge, -edge)] {
-        painter.text(at + offset, align, text, font.clone(), Color32::BLACK.gamma_multiply(alpha * 0.4));
+    let radius = (size * 0.08).max(2.0);
+    // Many faint copies, spread evenly over a disc by the golden angle, add up to a blur.
+    let copies = (radius * radius).clamp(12.0, 48.0) as usize;
+    let shade = Color32::BLACK.gamma_multiply(alpha * (1.0 - 0.3_f32.powf(1.0 / copies as f32)));
+    for i in 0..copies {
+        let distance = radius * ((i as f32 + 0.5) / copies as f32).sqrt();
+        painter.text(at + distance * Vec2::angled(i as f32 * 2.4), align, text, font.clone(), shade);
     }
     painter.text(at, align, text, font, Color32::WHITE.gamma_multiply(alpha));
 }

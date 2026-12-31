@@ -15,6 +15,8 @@ use serde::Deserialize;
 use crate::settings::Settings;
 
 pub const SCORES_FILE: &str = "facet-scores.parquet";
+/// A photo shown this many days ago has half the chance of one that was not.
+const HALF_CHANCE_DAYS: f32 = 7.0;
 const RAW: &[&str] = &["cr2", "cr3", "nef", "arw", "raf", "rw2", "dng", "orf", "srw", "pef"];
 const PICTURES: &[&str] = &["jpg", "jpeg", "png"];
 
@@ -39,6 +41,16 @@ pub struct Photo {
     pub scores: Vec<f32>,
     /// Place in the library by the user's priorities, from 0 (worst) to 1 (best).
     pub rank: f32,
+    /// How many days ago it was last shown. None if not lately.
+    pub shown: Option<f32>,
+}
+
+impl Photo {
+    /// A random number, higher for photos shown lately. Photos play from the lowest to the highest.
+    pub fn draw(&self) -> f64 {
+        let chance = self.shown.map_or(1.0, |days| f64::from(days / (days + HALF_CHANCE_DAYS)).max(0.0001));
+        -rand::random::<f64>().max(f64::MIN_POSITIVE).ln() / chance
+    }
 }
 
 /// One score that photos can be ordered by, as described in the scores file.
@@ -228,7 +240,7 @@ pub fn choose(
 /// half of those shown early come from the best tenth.
 pub fn play_order(photos: &[Photo], from: usize, randomise: bool) -> Vec<Turn> {
     let key = |photo: &Photo| {
-        let draw = if randomise { -rand::random::<f64>().max(f64::MIN_POSITIVE).ln() } else { 1.0 };
+        let draw = if randomise { photo.draw() } else { 1.0 };
         draw / f64::from(photo.rank).max(0.01).powi(6)
     };
     let mut keyed: Vec<(f64, usize)> = photos.iter().enumerate().skip(from).map(|(i, photo)| (key(photo), i)).collect();
@@ -249,7 +261,8 @@ fn anniversary(date: NaiveDate, today: NaiveDate) -> Option<(i64, i32)> {
 /// The photos in the order to show them, with memories at the start and, if set, every so many photos.
 pub fn show_order(photos: &[Photo], settings: &Settings, today: NaiveDate) -> Vec<Turn> {
     let mut order = play_order(photos, 0, settings.randomise);
-    let mut memories = memories(&order, photos, settings, today);
+    // Always by chance, or the same few would open every show.
+    let mut memories = memories(&play_order(photos, 0, true), photos, settings, today);
     let first = memories.len().min(usize::from(settings.on_this_day) + usize::from(settings.years_ago));
     if settings.memories_every == 0 {
         memories.truncate(first);
@@ -383,6 +396,15 @@ mod tests {
         assert_eq!(order.iter().map(|turn| turn.photo).collect::<HashSet<_>>().len(), 10_000);
         let best = order[..500].iter().filter(|turn| turn.photo >= 9_000).count();
         assert!((200..300).contains(&best), "{best} of the first 500 are from the best tenth");
+    }
+
+    #[test]
+    fn a_photo_shown_lately_comes_later() {
+        let mut photos: Vec<Photo> = (0..1000).map(|i| photo(&format!("{i}.jpg"), 1.0)).collect();
+        photos[..500].iter_mut().for_each(|photo| photo.shown = Some(0.01));
+        let order = play_order(&photos, 0, true);
+        let repeats = order[..400].iter().filter(|turn| turn.photo < 500).count();
+        assert!(repeats < 20, "{repeats} of the first 400 were shown lately");
     }
 
     /// The paths and notes of a show on the last day of 2026, best first.

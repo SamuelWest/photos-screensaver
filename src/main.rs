@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod config;
+mod history;
 mod library;
 mod loader;
 mod ratings;

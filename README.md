@@ -23,6 +23,8 @@ stays until the share is back.
 
 - **Memories** are photos of this day or this week in earlier years. They open the show, and can also return every so
   many photos.
+- In random order, a photo shown lately is less likely to come up again. A week later it has half its usual chance.
+  Memories follow this in any order.
 - **Sideways photos** are turned upright on the screen when the scores file says so. The files stay as they are.
 - Settings that need a scores file are grey without one, or when **Facet scores** is off.
 - Hold `Ctrl` and scroll to change the text size of the settings window.
