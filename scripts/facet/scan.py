@@ -20,6 +20,8 @@ LOCAL = HERE / 'local'
 PAUSED = LOCAL / 'paused'
 # One job per line: a folder inside PHOTO_FOLDER, or an option of facet.py. Without this file: all photos, then faces.
 JOBS = LOCAL / 'jobs.txt'
+# The number of the job to go on with after a restart.
+PLACE = LOCAL / 'place'
 DEFAULT_JOBS = ['.', '--retry-failed', '--cluster-faces-incremental']
 
 AWAY_SECONDS = 10 * 60
@@ -140,7 +142,7 @@ class Scanner:
         self.facet, self.photos = facet, photos
         self.python = Path(sys.executable).with_name('python.exe')
         self.process: psutil.Popen | None = None
-        self.job = 0
+        self.job = int(PLACE.read_text(encoding='utf-8')) if PLACE.exists() else 0
         self.not_before = 0.0
         self.gpu: deque[int] = deque(maxlen=FREE_MINUTES)
         self.gpu_checked = self.exported = 0.0
@@ -156,7 +158,13 @@ class Scanner:
 
     def jobs(self) -> list[str]:
         """The jobs of one round, read anew each time so that changes count at once."""
-        return [j for j in JOBS.read_text(encoding='utf-8').splitlines() if j] if JOBS.exists() else DEFAULT_JOBS
+        lines = [j for j in JOBS.read_text(encoding='utf-8').splitlines() if j] if JOBS.exists() else DEFAULT_JOBS
+        if '.' not in lines:
+            return lines
+        # Facet checks every file of a job before it scores the first, so one folder at a time saves an hour per start.
+        folders = sorted(f.name for f in self.photos.iterdir() if f.is_dir() and f.name[0] not in '.@#$')
+        whole = lines.index('.')
+        return lines[:whole] + [f for f in folders if f not in lines] + lines[whole:]
 
     def start(self) -> None:
         """Start the next job, and keep the output of the one before."""
@@ -185,6 +193,7 @@ class Scanner:
             self.job = 0
             self.not_before = time.time() + ROUND_SECONDS
             self.exported = 0.0
+        PLACE.write_text(str(self.job), encoding='utf-8')
 
     def export(self) -> None:
         """Write a new scores file if a scan ran since the last one."""

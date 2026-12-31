@@ -44,10 +44,27 @@ def test_stopping_ends_everything_the_scan_started():
     assert not any(one.is_running() for one in everything)
 
 
+def use_folder(monkeypatch, folder):
+    monkeypatch.setattr(scan, 'LOCAL', folder)
+    monkeypatch.setattr(scan, 'JOBS', folder / 'jobs.txt')
+    monkeypatch.setattr(scan, 'PLACE', folder / 'place')
+
+
+def test_the_library_is_scanned_by_folder_and_a_restart_goes_on(tmp_path, monkeypatch):
+    use_folder(monkeypatch, tmp_path)
+    photos = tmp_path / 'photos'
+    for name in ('b', 'a', '@eaDir'):
+        (photos / name).mkdir(parents=True)
+    scan.JOBS.write_text('b\n.\n--retry-failed\n', encoding='utf-8')
+    scanner = scan.Scanner(tmp_path, photos)
+    assert scanner.jobs() == ['b', 'a', '.', '--retry-failed']
+    scanner.finish(0)
+    assert scan.Scanner(tmp_path, photos).job == 1
+
+
 @pytest.mark.parametrize(('code', 'job', 'waits'), [(0, 1, False), (1, 1, False), (75, 0, True), (5, 0, True)])
 def test_a_busy_or_missing_library_is_tried_again(tmp_path, monkeypatch, code, job, waits):
-    monkeypatch.setattr(scan, 'LOCAL', tmp_path)
-    monkeypatch.setattr(scan, 'JOBS', tmp_path / 'jobs.txt')
+    use_folder(monkeypatch, tmp_path)
     scanner = scan.Scanner(tmp_path, tmp_path)
     scanner.finish(code)
     assert (scanner.job, scanner.not_before > 0) == (job, waits)
