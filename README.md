@@ -1,0 +1,93 @@
+# Photos Screensaver
+
+A screensaver that shows your best photos and lets you rate them. It runs on Windows, and as a full-screen program on
+Linux and macOS.
+
+It works with any folder of photos. If the folder holds a scores file from [Facet](https://github.com/ncoevoet/facet),
+better photos appear more often, and near-duplicates and rejected photos stay away. Without one, photos play in random
+order.
+
+## Install
+
+| System       | Steps                                                                                              |
+| ------------ | -------------------------------------------------------------------------------------------------- |
+| Windows      | Rename `photos-screensaver.exe` to `photos-screensaver.scr`, right-click it and choose **Install** |
+| Linux, macOS | Run `photos-screensaver` for the settings and `photos-screensaver -s` for the show                 |
+
+To build it yourself, install [Rust](https://rustup.rs) and run `cargo build --release`.
+
+The first start asks for the photo folder. It can be on a network share. If the share goes offline, the current photo
+stays until the share is back.
+
+## Settings
+
+- **Memories** are photos of this day or this week in earlier years. They open the show, and can also return every so
+  many photos.
+- **Sideways photos** are turned upright on the screen when the scores file says so. The files stay as they are.
+- Settings that need a scores file are grey without one, or when **Facet scores** is off.
+- Hold `Ctrl` and scroll to change the text size of the settings window.
+- The photo folder is checked while you type or paste it.
+- **Open log** shows what the last show reported, such as files it could not read.
+
+## Keys
+
+| Key              | Photos                                                     | Side by side          |
+| ---------------- | ---------------------------------------------------------- | --------------------- |
+| `Left` / `Right` | Previous / next                                            | That photo is better  |
+| `Up`             | Like                                                       | Previous pair         |
+| `Down`           | Dislike: not shown again after a restart                   | Too close to call     |
+| `1` to `5`       | Star rating                                                |                       |
+| `Space`          | Pause or play                                              |                       |
+| `Z`              | Undo last action                                           | Undo and go back      |
+| `I`              | Caption, then camera details, then scores, then nothing    | The same              |
+| `H`              | Show or hide the keys                                      | Show or hide the keys |
+| `Enter`          | Open the viewer, which other keys and the mouse do not end |                       |
+| `C`              | Compare two similar photos side by side                    |                       |
+| `Esc`            | Exit                                                       | Back to the viewer    |
+
+## Which files are shown
+
+JPEG and PNG files, and RAW files through the preview that the camera stored in them. Videos, HEIC files and RAW files
+without a large preview are skipped. Portrait photos in Canon's CR3 format lie on their side, because their previews do
+not say which way is up.
+
+## Scores
+
+`facet-scores.parquet` belongs at the top of the photo folder. Facet writes it with
+`python database.py --export-viewer-scores PHOTO_FOLDER/facet-scores.parquet`, and any other program can too:
+
+| Column               | Type         | Content                                                                       |
+| -------------------- | ------------ | ----------------------------------------------------------------------------- |
+| `path`               | text         | Path below the photo folder, with `/` between names                           |
+| `date`               | text         | Day the photo was taken, such as `2015-11-03`                                 |
+| `group`              | text         | The same text for photos that are nearly the same. Only the best one is shown |
+| `best_of_group`      | yes/no       | Whether Facet chose this photo from its group, for `I`                        |
+| `tags`               | text         | Tags with commas between them, for `I`                                        |
+| `faces`              | 32-bit whole | Number of faces, for `I`                                                      |
+| `rotation`           | 32-bit whole | Degrees to turn the photo clockwise to put it upright: 0, 90, 180 or 270      |
+| `category`           | text         | Photos are compared side by side within a category                            |
+| `rejected`           | yes/no       | Never shown if yes                                                            |
+| `focus_x`, `focus_y` | 32-bit float | The point to zoom towards, from 0 to 1 across and down, before that turn      |
+| any others           | 32-bit float | Scores, higher being better                                                   |
+
+Only `path` is required. The `metrics` entry in the file's metadata lists the scores for the settings window, as JSON:
+`[{"group": "General", "label": "Aggregate Score", "column": "aggregate"}]`. Use Snappy or no compression.
+
+Settings order photos by rank, so scores of different scales mix well. The first score in the list counts fully, the
+second half, the third a third, and so on.
+
+## Ratings
+
+Each rating becomes a line in `facet-scores.ratings.jsonl` beside the scores file, which all computers share. While the
+folder is offline, ratings wait on the computer. **Open ratings** in the settings shows the file. Photos themselves are
+never changed.
+
+To bring the ratings into Facet, run this in Facet's folder:
+
+```bash
+python path/to/photos-screensaver/import_ratings.py PHOTO_FOLDER
+```
+
+A like becomes a favourite, a dislike a rejection, and a comparison a vote. Facet then updates its "My Taste" score and
+writes a new scores file. The imported lines move to `facet-scores.imported.jsonl`. Add "My Taste" to the list in the
+settings to use it.

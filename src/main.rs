@@ -1,0 +1,167 @@
+//! A screensaver that shows your best photos and lets you rate them.
+
+#![windows_subsystem = "windows"]
+
+mod config;
+mod library;
+mod loader;
+mod ratings;
+mod settings;
+mod show;
+
+use std::fs::{self, File};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use std::{env, panic, process, thread};
+
+use eframe::{App, Frame, NativeOptions};
+use egui::{Color32, Context, CursorIcon, Ui, ViewportBuilder, ViewportCommand, ViewportId};
+
+use config::Config;
+use settings::{LOG_FILE, Settings};
+use show::{OPENING, Show};
+use simplelog::{ConfigBuilder, LevelFilter, WriteLogger};
+
+const NAME: &str = "Photos Screensaver";
+/// Time for the window to disappear before the program ends.
+const HIDE: Duration = Duration::from_millis(100);
+/// Mouse movement on a black screen, in points, that a nudged table does not cause.
+const MOVEMENT_PER_FRAME: f32 = 3.0;
+
+struct ShowWindow {
+    show: Show,
+    /// Screens other than the one with the photos, by number. None until the first frame.
+    other_screens: Option<Vec<usize>>,
+    /// Whether the user moved or clicked the mouse on one of the black screens.
+    disturbed: Arc<AtomicBool>,
+    opened: Instant,
+}
+
+impl ShowWindow {
+    /// Keeps the other screens black.
+    fn cover_other_screens(&mut self, ctx: &Context, frame: &Frame) {
+        let screens = self.other_screens.get_or_insert_with(|| {
+            let Some(window) = frame.winit_window() else { return Vec::new() };
+            let ours = window.current_monitor();
+            window
+                .available_monitors()
+                .enumerate()
+                .filter(|(_, screen)| Some(screen) != ours.as_ref())
+                .map(|(i, _)| i)
+                .collect()
+        });
+        for screen in screens {
+            let builder = ViewportBuilder::default()
+                .with_title(NAME)
+                .with_monitor(*screen)
+                .with_active(false)
+                .with_taskbar(false);
+            let disturbed = self.disturbed.clone();
+            ctx.show_viewport_deferred(ViewportId::from_hash_of(*screen), builder, move |ui, _| {
+                ui.ctx().set_cursor_icon(CursorIcon::None);
+                ui.painter().rect_filled(ui.ctx().viewport_rect(), 0.0, Color32::BLACK);
+                if ui.input(|input| input.pointer.any_pressed() || input.pointer.delta().length() > MOVEMENT_PER_FRAME)
+                {
+                    disturbed.store(true, Ordering::Relaxed);
+                    ui.ctx().request_repaint_of(ViewportId::ROOT);
+                }
+            });
+        }
+    }
+
+    /// Hides every window first, then ends without waiting for reads that a slow or lost share still holds up.
+    fn leave(&self, ctx: &Context) {
+        for screen in self.other_screens.iter().flatten() {
+            ctx.send_viewport_cmd_to(ViewportId::from_hash_of(*screen), ViewportCommand::Visible(false));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        thread::spawn(|| {
+            thread::sleep(HIDE);
+            process::exit(0);
+        });
+    }
+}
+
+impl App for ShowWindow {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut Frame) {
+        self.cover_other_screens(ui.ctx(), frame);
+        // A black window can take the keyboard while it opens.
+        if self.opened.elapsed() < OPENING / 2 && !ui.input(|input| input.focused) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
+        }
+        self.show.ui(ui);
+        if self.disturbed.swap(false, Ordering::Relaxed) {
+            self.show.disturb();
+        }
+        if self.show.leaving {
+            self.leave(ui.ctx());
+        }
+    }
+}
+
+struct ConfigWindow(Config);
+
+impl App for ConfigWindow {
+    fn ui(&mut self, ui: &mut Ui, _: &mut Frame) {
+        self.0.ui(ui);
+        if self.0.start {
+            self.0.start = false;
+            if let Ok(program) = env::current_exe() {
+                let _ = process::Command::new(program).arg("/s").spawn();
+            }
+        }
+    }
+}
+
+/// Starts a new log for this show. A show without one still works.
+fn start_log(folder: &Path) {
+    let ours = ConfigBuilder::new().add_filter_allow_str(env!("CARGO_CRATE_NAME")).set_time_format_rfc3339().build();
+    let file = fs::create_dir_all(folder).and_then(|()| File::create(folder.join(LOG_FILE)));
+    if let Ok(file) = file {
+        let _ = WriteLogger::init(LevelFilter::Info, ours, file);
+        panic::set_hook(Box::new(|panic| log::error!("{panic}")));
+    }
+}
+
+fn main() -> eframe::Result {
+    // Windows starts a screensaver with /s to show it, /c to change its settings and /p for a tiny preview.
+    let request = env::args().nth(1).unwrap_or_default().to_lowercase();
+    let request = request.trim_start_matches(['/', '-']);
+    if request.starts_with('p') {
+        return Ok(());
+    }
+    let local = settings::folder();
+    let (settings, error) = match Settings::load(&local) {
+        Ok(settings) => (settings, None),
+        Err(e) => (Settings::default(), Some(format!("The saved settings cannot be read: {e}"))),
+    };
+    if request.starts_with('s') && !settings.photo_folder.as_os_str().is_empty() {
+        start_log(&local);
+        log::info!("showing {}", settings.photo_folder.display());
+        let viewport = ViewportBuilder::default().with_title(NAME).with_fullscreen(true).with_decorations(false);
+        let options = NativeOptions { viewport, ..NativeOptions::default() };
+        let today = chrono::Local::now().date_naive();
+        return eframe::run_native(
+            NAME,
+            options,
+            Box::new(move |cc| {
+                let show = Show::new(settings, &local, today, &cc.egui_ctx);
+                Ok(Box::new(ShowWindow {
+                    show,
+                    other_screens: None,
+                    disturbed: Arc::default(),
+                    opened: Instant::now(),
+                }))
+            }),
+        );
+    }
+    let viewport = ViewportBuilder::default().with_title(format!("{NAME} settings")).with_inner_size([680.0, 760.0]);
+    let options = NativeOptions { viewport, centered: true, ..NativeOptions::default() };
+    eframe::run_native(
+        NAME,
+        options,
+        Box::new(move |cc| Ok(Box::new(ConfigWindow(Config::new(settings, local, error, &cc.egui_ctx))))),
+    )
+}
