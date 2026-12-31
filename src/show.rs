@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
-use egui::epaint::Vertex;
+use egui::epaint::{RectShape, Vertex};
 use egui::{
     Align2, Color32, Context, CursorIcon, Event, FontId, Key, Mesh, Painter, Pos2, Rect, Shape, Spinner, TextureHandle,
     TextureOptions, Ui, Vec2, pos2, vec2,
@@ -21,6 +21,8 @@ use crate::ratings::{self, Action, Ratings, Winner};
 use crate::settings::{Fit, Settings};
 
 const FADE: f32 = 1.0;
+/// Time that one frame may add, in seconds. Still photos are redrawn less often than this, and a hitch skips nothing.
+const LONGEST_FRAME: f32 = 0.25;
 const ZOOM: f32 = 0.08;
 /// Photos are kept this much larger than drawn, or fine detail flickers while they zoom.
 const OVERSAMPLE: f32 = 1.25;
@@ -108,6 +110,8 @@ pub struct Show {
     ratings: Ratings,
     metrics: Vec<Metric>,
     photos: Vec<Photo>,
+    /// How many photos there were when the turns were last mixed.
+    mixed: usize,
     complete: bool,
     problem: Option<String>,
     textures: HashMap<usize, Textures>,
@@ -127,7 +131,6 @@ pub struct Show {
     pair: usize,
 
     mode: Mode,
-    /// Ratings of this session that can still be undone.
     choice: Option<Choice>,
     /// The time of each action not yet undone, and the pair it answered, or None for a rating.
     undoable: Vec<(String, Option<usize>)>,
@@ -166,6 +169,7 @@ impl Show {
             found,
             metrics: Vec::new(),
             photos: Vec::new(),
+            mixed: 0,
             complete: false,
             problem: None,
             textures: HashMap::new(),
@@ -204,7 +208,7 @@ impl Show {
         self.handle_input(ui);
         self.collect_photos();
         self.collect_pictures(ui.ctx());
-        self.advance(ui.input(|input| input.stable_dt.min(0.1)));
+        self.advance(ui.input(|input| input.unstable_dt.min(LONGEST_FRAME)));
         self.request_pictures(screen, ui.ctx().pixels_per_point());
         self.draw(ui, screen);
     }
@@ -223,18 +227,13 @@ impl Show {
                 Found::Scored(metrics, photos, order) => {
                     self.problem = None;
                     (self.metrics, self.photos, self.order) = (metrics, photos, order);
+                    self.mixed = self.photos.len();
                 }
                 Found::Photos(photos) => {
                     self.problem = None;
                     let first = self.photos.len();
                     self.photos.extend(photos);
-                    // They arrive folder by folder, so mix them into the turns still to come.
                     self.order.extend(library::play_order(&self.photos, first, true));
-                    let reached = (self.at + 1 + self.settings.ahead).min(self.order.len());
-                    let mut later = self.order.split_off(reached);
-                    // Positive numbers sort by their bits.
-                    later.sort_by_cached_key(|turn| self.photos[turn.photo].draw().to_bits());
-                    self.order.append(&mut later);
                 }
                 Found::Problem(problem) => self.problem = Some(problem),
                 Found::Complete => {
@@ -242,6 +241,15 @@ impl Show {
                     self.complete = true;
                 }
             }
+        }
+        // They arrive folder by folder, so mix them into the turns still to come. Not after every folder of a large
+        // library, because sorting takes a moment.
+        let new = self.photos.len() - self.mixed;
+        if new * 10 > self.mixed || self.complete && new > 0 {
+            self.mixed = self.photos.len();
+            let reached = (self.at + 1 + self.settings.ahead).min(self.order.len());
+            // Positive numbers sort by their bits.
+            self.order[reached..].sort_by_cached_key(|turn| self.photos[turn.photo].draw().to_bits());
         }
     }
 
@@ -357,7 +365,12 @@ impl Show {
         }
         for event in ui.input(|input| input.events.clone()) {
             match event {
-                Event::Key { key, pressed: true, .. } => self.press(key),
+                // A key held down repeats, which is only useful for going through photos.
+                Event::Key { key, pressed: true, repeat, .. }
+                    if !repeat || matches!(key, Key::ArrowLeft | Key::ArrowRight) =>
+                {
+                    self.press(key)
+                }
                 Event::Key { key, pressed: false, .. } => {
                     if let Some(choice) = self.choice.as_mut().filter(|choice| choice.key == key) {
                         choice.released = true;
@@ -720,18 +733,18 @@ fn picture(painter: &Painter, clip: Rect, texture: &TextureHandle, rect: Rect, b
     painter.with_clip_rect(clip).add(Shape::mesh(mesh));
 }
 
-/// White text with a soft shadow, readable on any photo.
+/// White text on a soft dark glow, readable on any photo.
 fn label(painter: &Painter, at: Pos2, align: Align2, text: &str, size: f32, alpha: f32) {
-    let font = FontId::proportional(size);
-    let radius = (size * 0.08).max(2.0);
-    // Many faint copies, spread evenly over a disc by the golden angle, add up to a blur.
-    let copies = (radius * radius).clamp(12.0, 48.0) as usize;
-    let shade = Color32::BLACK.gamma_multiply(alpha * (1.0 - 0.3_f32.powf(1.0 / copies as f32)));
-    for i in 0..copies {
-        let distance = radius * ((i as f32 + 0.5) / copies as f32).sqrt();
-        painter.text(at + distance * Vec2::angled(i as f32 * 2.4), align, text, font.clone(), shade);
+    if text.is_empty() {
+        return;
     }
-    painter.text(at, align, text, font, Color32::WHITE.gamma_multiply(alpha));
+    let text =
+        painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE.gamma_multiply(alpha));
+    let area = align.anchor_size(at, text.size());
+    // One blurred shape. Many faint layers would each be rounded to the screen's colours and add up to a tint.
+    let glow = RectShape::filled(area, size * 0.5, Color32::BLACK.gamma_multiply(alpha * 0.45)).with_blur_width(size);
+    painter.add(glow);
+    painter.galley(area.min, text, Color32::WHITE);
 }
 
 /// Lists the keys that do something in the current mode.
@@ -834,9 +847,10 @@ mod tests {
     }
 
     fn sent(folder: &TempDir, words: &str) -> bool {
-        let read = |path: &str| fs::read_to_string(folder.path().join(path)).unwrap_or_default();
         // The waiting file first, because lines move from it to the other.
-        (read("local/pending-ratings.jsonl") + &read("photos/facet-scores.ratings.jsonl")).contains(words)
+        let mut lines = ratings::read_pending(&folder.path().join("local").join(ratings::PENDING)).unwrap();
+        lines.extend(fs::read(folder.path().join("photos").join(ratings::RATINGS_FILE)).unwrap_or_default());
+        String::from_utf8(lines).unwrap().contains(words)
     }
 
     #[test]
@@ -893,6 +907,32 @@ mod tests {
         harness.state_mut().as_mut().unwrap().started -= OPENING;
         press(&mut harness, Key::X);
         assert!(harness.state().as_ref().unwrap().leaving);
+    }
+
+    #[test]
+    fn a_held_key_rates_once() {
+        let (folder, settings) = library(|_| {});
+        let mut harness = harness(&folder, settings, Harness::builder());
+        for _ in 0..3 {
+            harness.key_down(Key::ArrowDown);
+            harness.step();
+        }
+        assert_eq!(harness.state().as_ref().unwrap().undoable.len(), 1);
+    }
+
+    #[test]
+    fn a_still_photo_changes_on_time() {
+        let (folder, settings) = library(|settings| settings.zoom = false);
+        let mut harness = harness(&folder, settings, Harness::builder());
+        harness.run_steps(15);
+        // As outside of tests, where the prediction is one frame of the screen and not the time since the last one.
+        let seconds =
+            |harness: &Harness<Option<Show>>| harness.state().as_ref().unwrap().shown.as_ref().unwrap().seconds;
+        let before = seconds(&harness);
+        harness.input_mut().predicted_dt = 1.0 / 60.0;
+        harness.input_mut().time = Some(harness.ctx.input(|input| input.time) + 0.1);
+        harness.step();
+        assert!(seconds(&harness) - before > 0.09);
     }
 
     #[test]

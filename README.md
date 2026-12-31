@@ -19,6 +19,9 @@ and unpack it into a folder where it can stay.
 | Windows                      | Right-click `photos-screensaver.scr` and choose **Install**                        |
 | Linux, macOS (Apple silicon) | Run `photos-screensaver` for the settings and `photos-screensaver -s` for the show |
 
+Linux needs a Vulkan graphics driver. Without a graphics card, `mesa-vulkan-drivers` draws with the processor, as
+Windows does by itself.
+
 The program is not signed, so Windows and macOS may warn about an unknown publisher.
 
 To build it yourself, install [Rust](https://rustup.rs) and run `cargo build --release`. On Windows, rename the
@@ -79,12 +82,12 @@ Any other program can write the file too:
 | `group`              | text         | The same text for photos that are nearly the same. Only the best one is shown |
 | `best_of_group`      | yes/no       | Whether Facet chose this photo from its group, for `I`                        |
 | `tags`               | text         | Tags with commas between them, for `I`                                        |
-| `faces`              | 32-bit whole | Number of faces, for `I`                                                      |
-| `rotation`           | 32-bit whole | Degrees to turn the photo clockwise to put it upright: 0, 90, 180 or 270      |
+| `faces`              | whole number | Number of faces, for `I`                                                      |
+| `rotation`           | whole number | Degrees to turn the photo clockwise to put it upright: 0, 90, 180 or 270      |
 | `category`           | text         | Photos are compared side by side within a category                            |
 | `rejected`           | yes/no       | Never shown if yes                                                            |
-| `focus_x`, `focus_y` | 32-bit float | The point to zoom towards, from 0 to 1 across and down, before that turn      |
-| any others           | 32-bit float | Scores, higher being better                                                   |
+| `focus_x`, `focus_y` | number       | The point to zoom towards, from 0 to 1 across and down, before that turn      |
+| any others           | number       | Scores, higher being better                                                   |
 
 Only `path` is required. The `metrics` entry in the file's metadata lists the scores for the settings window, as JSON:
 `[{"group": "General", "label": "Aggregate Score", "column": "aggregate"}]`. Use Snappy or no compression.
@@ -112,7 +115,8 @@ settings to use it.
 
 `scripts/facet` holds a scheduled task for a Windows PC that runs Facet. It scores photos while nobody uses the PC, and
 writes a new scores file every hour that a scan runs. Fill in **Facet folder** in the settings, which writes `.env`, or
-copy `.env.example` to `.env` yourself. Then double-click a shortcut:
+copy `.env.example` to `.env` yourself. Facet must be a copy of its repository with its Python environment in the folder
+`venv`. Then double-click a shortcut:
 
 | Shortcut                    | What it does                                                        |
 | --------------------------- | ------------------------------------------------------------------- |
@@ -125,15 +129,12 @@ copy `.env.example` to `.env` yourself. Then double-click a shortcut:
 - The scan starts after 10 minutes without mouse or keyboard use, if other programs left the graphics card free for 5
   minutes. It stops when somebody is back, or when another program keeps the graphics card busy.
 - The task starts when you sign in, because only then can it reach a network share.
-- `local/jobs.txt` can list the folders to scan first, one per line. Without it, the scan covers the whole photo folder.
+- `local/jobs.txt` can list the folders to scan first, one per line. End it with the lines `.`, `--retry-failed` and
+  `--cluster-faces-incremental`: all other folders, another try for failed photos, and grouping faces by person. Without
+  the file, the scan does just these three.
 
-## Releasing a version
+## Releases
 
-Set `version` in `Cargo.toml`, build once so that `Cargo.lock` follows, and commit. Then push a tag of the same version:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-GitHub then tests and builds the program for each system, and publishes the downloads.
+GitHub tests and builds every pull request. After a merge it raises the last part of the version, such as 0.1.0 to
+0.1.1, and publishes the downloads. For a larger step, set `version` in `Cargo.toml` in the pull request and build once,
+so that `Cargo.lock` follows.

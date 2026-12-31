@@ -6,6 +6,8 @@ mod config;
 mod history;
 mod library;
 mod loader;
+#[cfg(windows)]
+mod preview;
 mod ratings;
 mod scan_env;
 mod settings;
@@ -13,6 +15,8 @@ mod show;
 
 use std::fs::{self, File};
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -106,6 +110,38 @@ impl App for ShowWindow {
     }
 }
 
+/// The show without any input, inside another window.
+#[cfg(windows)]
+struct PreviewWindow {
+    show: Show,
+    parent: isize,
+}
+
+#[cfg(windows)]
+impl App for PreviewWindow {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut Frame) {
+        preview::attach(frame, self.parent);
+        ui.input_mut(|input| input.events.clear());
+        self.show.ui(ui);
+        ui.ctx().set_cursor_icon(CursorIcon::Default);
+    }
+}
+
+/// Shows the photos inside the window with the number `parent`.
+#[cfg(windows)]
+fn show_preview(parent: isize, settings: Settings, local: PathBuf) -> eframe::Result {
+    preview::end_with(parent);
+    let viewport = window(NAME).with_decorations(false).with_active(false).with_taskbar(false);
+    let today = chrono::Local::now().date_naive();
+    eframe::run_native(
+        NAME,
+        options(viewport),
+        Box::new(move |cc| {
+            Ok(Box::new(PreviewWindow { show: Show::new(settings, &local, today, &cc.egui_ctx), parent }))
+        }),
+    )
+}
+
 struct ConfigWindow(Config);
 
 impl App for ConfigWindow {
@@ -152,14 +188,19 @@ fn main() -> eframe::Result {
     // Windows starts a screensaver with /s to show it, /c to change its settings and /p for a tiny preview.
     let request = env::args().nth(1).unwrap_or_default().to_lowercase();
     let request = request.trim_start_matches(['/', '-']);
-    if request.starts_with('p') {
-        return Ok(());
-    }
     let local = settings::folder();
     let (settings, error) = match Settings::load(&local) {
         Ok(settings) => (settings, None),
         Err(e) => (Settings::default(), Some(format!("The saved settings cannot be read: {e}"))),
     };
+    if request.starts_with('p') {
+        // Windows adds the number of the window to draw in.
+        #[cfg(windows)]
+        if let Some(parent) = env::args().nth(2).and_then(|number| number.parse().ok()) {
+            return show_preview(parent, settings, local);
+        }
+        return Ok(());
+    }
     if request.starts_with('s') && !settings.photo_folder.as_os_str().is_empty() {
         start_log(&local);
         log::info!("showing {}", settings.photo_folder.display());

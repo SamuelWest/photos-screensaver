@@ -8,7 +8,7 @@ use egui::{Button, CentralPanel, Checkbox, DragValue, Grid, Label, ScrollArea, U
 
 use crate::library::{self, Metric, SCORES_FILE};
 use crate::ratings::RATINGS_FILE;
-use crate::scan_env::ScanEnv;
+use crate::scan_env::{self, ScanEnv};
 use crate::settings::{Fit, LOG_FILE, Settings};
 
 pub struct Config {
@@ -16,6 +16,9 @@ pub struct Config {
     local: PathBuf,
     /// None when the scripts for Facet are not there.
     scan_env: Option<ScanEnv>,
+    /// Whether the Facet folder holds Facet, as far as known.
+    facet_found: bool,
+    checking: Option<mpsc::Receiver<bool>>,
     metrics: Vec<Metric>,
     /// What was found in the photo folder.
     status: String,
@@ -58,6 +61,8 @@ impl Config {
             settings,
             local,
             scan_env,
+            facet_found: true,
+            checking: None,
             metrics: Vec::new(),
             status: String::new(),
             reading: None,
@@ -67,7 +72,20 @@ impl Config {
             done: false,
         };
         config.read_folder(ctx);
+        config.check_facet(ctx);
         config
+    }
+
+    /// Looks into the Facet folder in the background, because a folder on a lost network share answers late.
+    fn check_facet(&mut self, ctx: &egui::Context) {
+        let Some(env) = &self.scan_env else { return };
+        let (sender, checking) = mpsc::channel();
+        let (folder, ctx) = (env.facet_folder.clone(), ctx.clone());
+        thread::spawn(move || {
+            let _ = sender.send(scan_env::is_facet(&folder));
+            ctx.request_repaint();
+        });
+        self.checking = Some(checking);
     }
 
     fn read_folder(&mut self, ctx: &egui::Context) {
@@ -87,6 +105,9 @@ impl Config {
     }
 
     fn collect(&mut self) {
+        if let Some(found) = self.checking.as_ref().and_then(|checking| checking.try_recv().ok()) {
+            (self.facet_found, self.checking) = (found, None);
+        }
         let Some(found) = self.reading.as_ref().and_then(|reading| reading.try_recv().ok()) else { return };
         self.reading = None;
         self.status = match &found {
@@ -154,14 +175,18 @@ impl Config {
         let found = !self.metrics.is_empty();
         if let Some(env) = &mut self.scan_env {
             let title = ui.label("Facet folder");
-            ui.vertical(|ui| {
-                folder_field(ui, title.id, &mut env.facet_folder);
-                if let Some(problem) = env.problem() {
-                    ui.colored_label(ui.visuals().error_fg_color, problem);
+            let changed = ui.vertical(|ui| {
+                let changed = folder_field(ui, title.id, &mut env.facet_folder);
+                if !self.facet_found {
+                    ui.colored_label(ui.visuals().error_fg_color, "There is no facet.py in this folder");
                 } else {
                     ui.weak("For scoring photos. After a change, run Create or update task.cmd in scripts/facet");
                 }
+                changed
             });
+            if changed.inner {
+                self.check_facet(ui.ctx());
+            }
             ui.end_row();
         }
         ui.label("Facet scores");
@@ -304,10 +329,14 @@ impl Config {
 fn folder_field(ui: &mut Ui, title: egui::Id, folder: &mut PathBuf) -> bool {
     ui.horizontal(|ui| {
         let mut text = folder.display().to_string();
-        let typed = ui.text_edit_singleline(&mut text).labelled_by(title).changed();
+        let field = ui.text_edit_singleline(&mut text).labelled_by(title);
+        // Spaces at the end stay until the name is finished, because more may follow.
+        let trim = field.lost_focus() && text.trim() != text;
+        let typed = field.changed() || trim;
         if typed {
             // "Copy as path" in Windows adds quotes.
-            *folder = text.trim().trim_matches('"').into();
+            let text = text.trim_matches('"');
+            *folder = if trim { text.trim() } else { text }.into();
         }
         let chosen = ui.button("Browse...").clicked().then(|| rfd::FileDialog::new().pick_folder()).flatten();
         let changed = typed || chosen.is_some();
@@ -347,13 +376,17 @@ fn number<N: egui::emath::Numeric>(ui: &mut Ui, name: &str, value: &mut N, range
 
 #[cfg(test)]
 mod tests {
-    use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+    use egui_kittest::{Harness, HarnessBuilder};
 
     use super::*;
 
     /// The settings window for the sample scores file, once it has read the file.
     fn window(local: &Path) -> Harness<'static, Option<Config>> {
+        window_from(Harness::builder(), local)
+    }
+
+    fn window_from(builder: HarnessBuilder<Option<Config>>, local: &Path) -> Harness<'static, Option<Config>> {
         let photos = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
         let settings = Settings {
             photo_folder: photos,
@@ -361,7 +394,7 @@ mod tests {
             ..Settings::default()
         };
         let local = local.to_owned();
-        let builder = Harness::builder().with_size([680.0, 760.0]).wgpu();
+        let builder = builder.with_size([680.0, 760.0]);
         let mut window = builder.build_ui_state(
             move |ui, config: &mut Option<Config>| {
                 config
@@ -373,7 +406,7 @@ mod tests {
             },
             None,
         );
-        while window.state().as_ref().is_none_or(|config| config.reading.is_some()) {
+        while window.state().as_ref().is_none_or(|config| config.reading.is_some() || config.checking.is_some()) {
             window.step();
             thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -402,6 +435,23 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_with_spaces_can_be_typed() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut window = window(folder.path());
+        window.get_by_label("Photo folder").focus();
+        window.run();
+        window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        for letter in "My Photos ".chars() {
+            window.event(egui::Event::Text(letter.into()));
+            window.step();
+        }
+        assert_eq!(window.state().as_ref().unwrap().settings.photo_folder, Path::new("My Photos "));
+        window.get_by_label("Facet folder").focus();
+        window.run_steps(3);
+        assert_eq!(window.state().as_ref().unwrap().settings.photo_folder.as_os_str(), "My Photos");
+    }
+
+    #[test]
     fn the_facet_folder_is_saved_for_the_scripts() {
         let folder = tempfile::tempdir().unwrap();
         let env = folder.path().join(".env");
@@ -413,6 +463,10 @@ mod tests {
         window.run();
         window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         window.event(egui::Event::Paste(folder.path().display().to_string()));
+        window.step();
+        while window.state().as_ref().unwrap().checking.is_some() {
+            window.step();
+        }
         window.run();
         assert!(window.query_by_label("There is no facet.py in this folder").is_none());
         window.get_by_label("Save").click();
@@ -470,6 +524,6 @@ mod tests {
     fn pictures() {
         let local = tempfile::tempdir().unwrap();
         std::fs::create_dir_all("temp").unwrap();
-        window(local.path()).render().unwrap().save("temp/settings.png").unwrap();
+        window_from(Harness::builder().wgpu(), local.path()).render().unwrap().save("temp/settings.png").unwrap();
     }
 }

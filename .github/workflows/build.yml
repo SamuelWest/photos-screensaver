@@ -2,16 +2,54 @@ name: Build
 on:
   push:
     branches: [main]
-    # A version tag also publishes a release.
-    tags: ["v*"]
   pull_request:
 permissions:
   contents: read
+# One release at a time, so that each gets its own version.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
 defaults:
   run:
     shell: bash
 jobs:
+  version:
+    # Chooses the version when a pull request was merged, and leaves it empty for any other push.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      version: ${{ steps.choose.outputs.version }}
+      commit: ${{ steps.choose.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: choose
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq 'map(select(.merged_at)) | length')
+          if [ "$merged" = 0 ]; then exit; fi
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          # A version without a tag was chosen in the pull request, or its build failed before.
+          if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+            version="${version%.*}.$((${version##*.} + 1))"
+            sed -i "0,/^version = .*/s//version = \"$version\"/" Cargo.toml
+            sed -i "/^name = \"photos-screensaver\"$/{n;s/.*/version = \"$version\"/}" Cargo.lock
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "Set the version to $version"
+            git push origin main
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   build:
+    needs: version
+    # Also for pull requests, which skip the version.
+    if: ${{ !cancelled() && needs.version.result != 'failure' }}
     strategy:
       fail-fast: false
       matrix:
@@ -22,9 +60,8 @@ jobs:
       RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
     steps:
       - uses: actions/checkout@v7
-      - name: Check that the tag matches the version
-        if: github.ref_type == 'tag'
-        run: grep -q "^version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+        with:
+          ref: ${{ needs.version.outputs.commit }}
       - name: Install a software graphics driver for the tests
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
@@ -52,8 +89,8 @@ jobs:
           path: photos-screensaver-*.*
           if-no-files-found: error
   release:
-    if: github.ref_type == 'tag'
-    needs: build
+    needs: [version, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.version.outputs.version }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -64,4 +101,8 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" photos-screensaver-* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ needs.version.outputs.commit }}
+        run: >-
+          gh release create "v$VERSION" photos-screensaver-* --repo "$GITHUB_REPOSITORY" --target "$COMMIT"
+          --generate-notes

@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from env_file import read_env
 
 SCORES = 'facet-scores.parquet'
 MY_TASTE = {'column': 'learned_score', 'label': 'My Taste'}
@@ -84,7 +85,8 @@ def export_scores(source_db, output_path, sort_options):
     root = os.path.join(output.parent, '')
     with get_connection(source_db, read_only=True) as conn:
         numbers = {r['name'] for r in conn.execute('PRAGMA table_info(photos)') if r['type'] in ('REAL', 'INTEGER')}
-        menu = [('My Taste', MY_TASTE), *((group, o) for group, options in sort_options.items() for o in options)]
+        # My Taste comes last, because the first score is the default and My Taste only appears after a training.
+        menu = [*((group, o) for group, options in sort_options.items() for o in options), ('My Taste', MY_TASTE)]
         metrics = [{'group': group, 'label': o['label'], 'column': o['column']}
                    for group, o in menu if o['column'] in numbers]
         names = [m['column'] for m in metrics]
@@ -131,6 +133,8 @@ def main() -> None:
     parser.add_argument('photo_folder', type=Path, help='The folder to write the scores file to')
     output = parser.parse_args().photo_folder / SCORES
     sys.path.insert(0, os.getcwd())
+    # Facet's own settings, such as another place for its database.
+    os.environ.update(read_env(Path('.env')))
     from config_resolve import load_resolved
     from db.connection import DEFAULT_DB_PATH
 

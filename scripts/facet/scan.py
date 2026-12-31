@@ -14,6 +14,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 import psutil
+from env_file import read_env
 
 HERE = Path(__file__).parent
 LOCAL = HERE / 'local'
@@ -37,8 +38,8 @@ EXPORT_SECONDS = 60 * 60
 RETRY_SECONDS = 10 * 60
 ROUND_SECONDS = 24 * 60 * 60
 PAUSE_SECONDS = 6 * 60 * 60
-# Facet's exit codes for a photo folder that cannot be read, and for another Facet job that is busy.
-TRY_AGAIN = (5, 75)
+# Facet's exit codes for a folder that cannot be read, and for another Facet job that is busy.
+UNREADABLE, BUSY = 5, 75
 
 GPU_COMMAND = r"""$found = (Get-Counter '\GPU Engine(*)\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples
 if (-not $found) { exit 1 }
@@ -127,14 +128,6 @@ def stop(process: psutil.Process) -> None:
     psutil.wait_procs(processes, timeout=30)
 
 
-def read_env(file: Path) -> dict[str, str]:
-    """The settings in a .env file, or none without one."""
-    if not file.exists():
-        return {}
-    lines = [line.strip() for line in file.read_text(encoding='utf-8').splitlines()]
-    return dict(line.split('=', 1) for line in lines if '=' in line and not line.startswith('#'))
-
-
 class Scanner:
     """Runs the jobs one after another, whenever the PC is free."""
 
@@ -185,7 +178,8 @@ class Scanner:
         """Move on to the next job, or wait when Facet asks to try again."""
         self.process = None
         self.note(f'ended with code {code}')
-        if code in TRY_AGAIN:
+        # An unreadable folder is worth another try only while all photos are away, or it would hold up the others.
+        if code == BUSY or code == UNREADABLE and not self.photos.is_dir():
             self.not_before = time.time() + RETRY_SECONDS
             return
         self.job += 1
@@ -243,6 +237,11 @@ class Scanner:
 def main() -> None:
     LOCAL.mkdir(exist_ok=True)
     settings = read_env(HERE / '.env')
+    for name in ('FACET_FOLDER', 'PHOTO_FOLDER'):
+        if not settings.get(name):
+            with (LOCAL / 'scan-jobs.log').open('a', encoding='utf-8') as log:
+                print(f'{time.strftime(TIME)} cannot start: {name} is empty in {HERE / ".env"}', file=log)
+            sys.exit(1)
     facet = Path(settings['FACET_FOLDER'])
     os.environ.update(read_env(facet / '.env'))
     (LOCAL / 'scan.pid').write_text(str(os.getpid()), encoding='utf-8')

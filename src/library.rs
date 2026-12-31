@@ -3,9 +3,11 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::{self, DirEntry, File};
 use std::io;
-use std::path::Path;
+use std::path::{Component, Path};
+use std::thread;
+use std::time::Duration;
 
 use chrono::{Datelike, NaiveDate};
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -17,6 +19,8 @@ use crate::settings::Settings;
 pub const SCORES_FILE: &str = "facet-scores.parquet";
 /// A photo shown this many days ago has half the chance of one that was not.
 const HALF_CHANCE_DAYS: f32 = 7.0;
+/// How long to wait before trying a photo folder again that went offline.
+pub const OFFLINE_RETRY: Duration = Duration::from_secs(5);
 const RAW: &[&str] = &["cr2", "cr3", "nef", "arw", "raf", "rw2", "dng", "orf", "srw", "pef"];
 const PICTURES: &[&str] = &["jpg", "jpeg", "png"];
 
@@ -93,6 +97,28 @@ fn metrics(reader: &SerializedFileReader<File>) -> io::Result<Vec<Metric>> {
     Ok(json.map(|json| serde_json::from_str(json)).transpose()?.unwrap_or_default())
 }
 
+/// Whether a path stays in the photo folder, and does not lead to a file elsewhere or on another computer.
+fn is_inside(path: &Path) -> bool {
+    path.components().all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// The value of any kind of number.
+fn number(field: &Field) -> Option<f32> {
+    match field {
+        Field::Float(value) => Some(*value),
+        Field::Double(value) => Some(*value as f32),
+        Field::Byte(value) => Some((*value).into()),
+        Field::Short(value) => Some((*value).into()),
+        Field::Int(value) => Some(*value as f32),
+        Field::Long(value) => Some(*value as f32),
+        Field::UByte(value) => Some((*value).into()),
+        Field::UShort(value) => Some((*value).into()),
+        Field::UInt(value) => Some(*value as f32),
+        Field::ULong(value) => Some(*value as f32),
+        _ => None,
+    }
+}
+
 /// Reads every photo of a scores file, and the metrics its scores are for.
 pub fn read_scores(file: &Path) -> io::Result<(Vec<Metric>, Vec<Photo>)> {
     let reader = SerializedFileReader::new(File::open(file)?)?;
@@ -111,21 +137,20 @@ pub fn read_scores(file: &Path) -> io::Result<(Vec<Metric>, Vec<Photo>)> {
                 ("category", Field::Str(text)) => photo.category = text.clone(),
                 ("best_of_group", Field::Bool(best)) => photo.best_of_group = Some(*best),
                 ("tags", Field::Str(text)) => photo.tags = text.clone(),
-                ("faces", Field::Int(count)) => photo.faces = Some(*count),
-                ("rotation", Field::Int(degrees)) => photo.rotation = *degrees,
+                ("faces", field) => photo.faces = number(field).map(|count| count as i32),
+                ("rotation", field) => photo.rotation = number(field).unwrap_or(0.0) as i32,
                 ("rejected", Field::Bool(rejected)) => photo.rejected = *rejected,
-                ("focus_x", Field::Float(value)) => x = Some(*value),
-                ("focus_y", Field::Float(value)) => y = Some(*value),
-                (name, Field::Float(value)) => {
-                    if let Some(place) = places.get(name) {
-                        photo.scores[*place] = *value;
+                ("focus_x", field) => x = number(field),
+                ("focus_y", field) => y = number(field),
+                (name, field) => {
+                    if let (Some(place), Some(score)) = (places.get(name), number(field)) {
+                        photo.scores[*place] = score;
                     }
                 }
-                _ => {}
             }
         }
         photo.focus = x.zip(y);
-        if is_picture(Path::new(&photo.path)) {
+        if is_inside(Path::new(&photo.path)) && is_picture(Path::new(&photo.path)) {
             photos.push(photo);
         }
     }
@@ -133,20 +158,34 @@ pub fn read_scores(file: &Path) -> io::Result<(Vec<Metric>, Vec<Photo>)> {
     Ok((metrics, photos))
 }
 
+/// Everything in a folder, or an error if the list breaks off.
+fn list(folder: &Path) -> io::Result<Vec<DirEntry>> {
+    fs::read_dir(folder)?.collect()
+}
+
 /// Finds the photos below `root` when there is no scores file, passing on each folder's photos as they are found.
 ///
-/// Folders are read in random order, so the first photos are not all from one place.
+/// Folders are read in random order, so the first photos are not all from one place. While `root` is offline, this waits.
 pub fn walk(root: &Path, mut found: impl FnMut(Vec<Photo>)) -> io::Result<()> {
     let mut folders = vec![String::new()];
     while !folders.is_empty() {
         let folder = folders.swap_remove(rand::random_range(0..folders.len()));
-        let entries = match fs::read_dir(root.join(&folder)) {
+        let entries = match list(&root.join(&folder)) {
             Ok(entries) => entries,
             Err(e) if folder.is_empty() => return Err(e),
-            Err(_) => continue,
+            Err(e) if fs::read_dir(root).is_ok() => {
+                log::warn!("cannot read the folder {folder}: {e}");
+                continue;
+            }
+            Err(e) => {
+                log::warn!("waiting for the folder {folder}: {e}");
+                folders.push(folder);
+                thread::sleep(OFFLINE_RETRY);
+                continue;
+            }
         };
         let mut names = Vec::new();
-        for entry in entries.flatten() {
+        for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
             match entry.file_type() {
                 _ if name.starts_with(['.', '@', '#', '$']) => {}
@@ -362,6 +401,14 @@ mod tests {
         let settings = Settings { skip_folders: vec!["skip".into()], ..Settings::default() };
         let kept = choose(photos, &metrics(&["score"]), &settings, &HashSet::from(["disliked.jpg".to_owned()]));
         assert_eq!(paths(&kept), ["burst/b.jpg", "skipped.jpg"]);
+    }
+
+    #[test]
+    fn paths_out_of_the_photo_folder_are_refused() {
+        assert!(is_inside(Path::new("Trip/a.jpg")));
+        for path in ["/a.jpg", "../a.jpg", "Trip/../../a.jpg", "//computer/share/a.jpg"] {
+            assert!(!is_inside(Path::new(path)), "{path}");
+        }
     }
 
     #[test]

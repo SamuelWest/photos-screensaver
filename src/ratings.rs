@@ -4,16 +4,16 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 pub const RATINGS_FILE: &str = "facet-scores.ratings.jsonl";
-const PENDING: &str = "pending-ratings.jsonl";
+pub const PENDING: &str = "pending-ratings.jsonl";
 const RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -58,8 +58,6 @@ struct Line {
 
 pub struct Ratings {
     pending: PathBuf,
-    /// Held while the pending file changes, never while the share is used.
-    lock: Arc<Mutex<()>>,
     wake: mpsc::Sender<()>,
 }
 
@@ -68,12 +66,11 @@ impl Ratings {
     pub fn new(local: &Path, photo_folder: &Path) -> Self {
         let pending = local.join(PENDING);
         let target = photo_folder.join(RATINGS_FILE);
-        let lock = Arc::new(Mutex::new(()));
         let (wake, woken) = mpsc::channel();
-        let (source, held) = (pending.clone(), lock.clone());
+        let source = pending.clone();
         thread::spawn(move || {
             loop {
-                let sent = send(&source, &target, &held);
+                let sent = send(&source, &target);
                 let next = if sent.is_ok() {
                     woken.recv().map_err(|_| true)
                 } else {
@@ -84,7 +81,7 @@ impl Ratings {
                 }
             }
         });
-        Self { pending, lock, wake }
+        Self { pending, wake }
     }
 
     /// Saves an action and returns its time, which an undo needs.
@@ -92,12 +89,10 @@ impl Ratings {
         let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
         let mut line = serde_json::to_vec(&Line { time: time.clone(), action })?;
         line.push(b'\n');
-        let guard = self.lock.lock().unwrap();
-        if let Some(folder) = self.pending.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        append(&self.pending, &line)?;
-        drop(guard);
+        let mut file = lock(&self.pending)?;
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(&line)?;
+        drop(file);
         let _ = self.wake.send(());
         Ok(time)
     }
@@ -107,25 +102,45 @@ fn append(path: &Path, bytes: &[u8]) -> io::Result<()> {
     OpenOptions::new().create(true).append(true).open(path)?.write_all(bytes)
 }
 
-fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
-    fs::read(path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(Vec::new()) } else { Err(e) })
+/// Opens the pending file, which stays locked for every other copy of this program until it is closed.
+fn lock(pending: &Path) -> io::Result<File> {
+    if let Some(folder) = pending.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(pending)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// The lines that wait for the share.
+pub fn read_pending(pending: &Path) -> io::Result<Vec<u8>> {
+    let mut lines = Vec::new();
+    lock(pending)?.read_to_end(&mut lines)?;
+    Ok(lines)
 }
 
 /// Moves the pending lines to the share. A stop half way can repeat lines, which readers drop by their time.
-fn send(pending: &Path, target: &Path, lock: &Mutex<()>) -> io::Result<()> {
-    let guard = lock.lock().unwrap();
-    let lines = read_or_empty(pending)?;
-    drop(guard);
+fn send(pending: &Path, target: &Path) -> io::Result<()> {
+    let lines = read_pending(pending)?;
     if lines.is_empty() {
         return Ok(());
     }
     // The first line break ends a line that an earlier attempt left unfinished.
     append(target, &[b"\n", lines.as_slice()].concat())?;
-    let _guard = lock.lock().unwrap();
-    let mut newer = read_or_empty(pending)?;
-    // Shorter only if a second copy of this program sent them too.
-    newer.drain(..lines.len().min(newer.len()));
-    File::create(pending)?.write_all(&newer)
+    remove_sent(pending, &lines)
+}
+
+/// Takes the sent lines out of the pending file, unless another copy of this program already did.
+fn remove_sent(pending: &Path, sent: &[u8]) -> io::Result<()> {
+    let mut file = lock(pending)?;
+    let mut lines = Vec::new();
+    file.read_to_end(&mut lines)?;
+    if let Some(newer) = lines.strip_prefix(sent) {
+        file.set_len(0)?;
+        file.rewind()?;
+        file.write_all(newer)?;
+    }
+    Ok(())
 }
 
 /// The actions in order of time, without repeated, unreadable and undone lines, and without the undos themselves.
@@ -150,7 +165,7 @@ fn actions(file: &[u8]) -> Vec<Action> {
 /// Photos whose latest like or dislike, on any computer, is a dislike.
 pub fn disliked(local: &Path, photo_folder: &Path) -> HashSet<String> {
     // The waiting file first, because its lines may move to the other at any moment.
-    let pending = fs::read(local.join(PENDING)).unwrap_or_default();
+    let pending = read_pending(&local.join(PENDING)).unwrap_or_default();
     let shared = fs::read(photo_folder.join(RATINGS_FILE)).unwrap_or_default();
     let mut disliked = HashSet::new();
     for action in actions(&[shared, pending].join(&b'\n')) {
@@ -186,10 +201,21 @@ mod tests {
         let target = share.join(RATINGS_FILE);
         append(&target, b"{\"time\":\"unfinis").unwrap();
         ratings.wake.send(()).unwrap();
-        while !fs::read(local.join(PENDING)).unwrap().is_empty() {
+        while !read_pending(&local.join(PENDING)).unwrap().is_empty() {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(disliked(&local, &share), HashSet::from(["a.jpg".to_owned()]), "the share is back");
+    }
+
+    #[test]
+    fn a_second_copy_does_not_remove_newer_ratings() {
+        let folder = tempfile::tempdir().unwrap();
+        let pending = folder.path().join(PENDING);
+        fs::write(&pending, "first\n").unwrap();
+        remove_sent(&pending, b"first\n").unwrap();
+        append(&pending, b"second\n").unwrap();
+        remove_sent(&pending, b"first\n").unwrap();
+        assert_eq!(read_pending(&pending).unwrap(), b"second\n");
     }
 
     #[test]

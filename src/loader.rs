@@ -5,7 +5,6 @@ use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::time::Duration;
 use std::{fs, thread};
 
 use chrono::NaiveDate;
@@ -15,14 +14,13 @@ use image::imageops::{self, FilterType};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageReader, RgbImage};
 
-use crate::library::is_raw;
+use crate::library::{OFFLINE_RETRY, is_raw};
 
 const THREADS: usize = 3;
 /// The largest texture that every graphics chip in use takes.
 const MAX_SIDE: f32 = 8192.0;
 /// A smaller RAW preview is only a thumbnail.
 const MIN_PREVIEW_SIDE: u32 = 1000;
-const OFFLINE_RETRY: Duration = Duration::from_secs(5);
 
 pub struct Picture {
     pub photo: ColorImage,
@@ -230,6 +228,8 @@ fn to_egui(image: &RgbImage) -> ColorImage {
 
 #[cfg(test)]
 pub mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const SCREEN: Target = Target { width: 1920.0, height: 1080.0, crop: false };

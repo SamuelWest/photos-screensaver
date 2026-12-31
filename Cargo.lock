@@ -2143,11 +2143,13 @@ dependencies = [
  "open",
  "parquet",
  "rand",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
  "simplelog",
  "tempfile",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 

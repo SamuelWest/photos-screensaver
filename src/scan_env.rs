@@ -3,6 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
+/// Whether a folder holds Facet. An empty name is fine, because the scripts are optional. Can take long on a network.
+pub fn is_facet(folder: &Path) -> bool {
+    folder.as_os_str().is_empty() || folder.join("facet.py").exists()
+}
+
 pub struct ScanEnv {
     file: PathBuf,
     pub facet_folder: PathBuf,
@@ -20,12 +25,6 @@ impl ScanEnv {
         let text = fs::read_to_string(&file).unwrap_or_default();
         let facet_folder = text.lines().find_map(|line| line.strip_prefix("FACET_FOLDER=")).unwrap_or_default();
         Self { facet_folder: facet_folder.trim().into(), file }
-    }
-
-    /// What is wrong with the folder, if anything. An empty one is fine, because the scripts are optional.
-    pub fn problem(&self) -> Option<&'static str> {
-        let missing = !self.facet_folder.as_os_str().is_empty() && !self.facet_folder.join("facet.py").exists();
-        missing.then_some("There is no facet.py in this folder")
     }
 
     /// Writes both folders and keeps the file's other lines.

@@ -62,9 +62,11 @@ def test_the_library_is_scanned_by_folder_and_a_restart_goes_on(tmp_path, monkey
     assert scan.Scanner(tmp_path, photos).job == 1
 
 
-@pytest.mark.parametrize(('code', 'job', 'waits'), [(0, 1, False), (1, 1, False), (75, 0, True), (5, 0, True)])
-def test_a_busy_or_missing_library_is_tried_again(tmp_path, monkeypatch, code, job, waits):
+@pytest.mark.parametrize(('code', 'reachable', 'job', 'waits'), [
+    (0, True, 1, False), (1, True, 1, False), (75, True, 0, True), (5, False, 0, True), (5, True, 1, False),
+], ids=['done', 'failed', 'busy', 'share away', 'one bad folder'])
+def test_a_busy_or_missing_library_is_tried_again(tmp_path, monkeypatch, code, reachable, job, waits):
     use_folder(monkeypatch, tmp_path)
-    scanner = scan.Scanner(tmp_path, tmp_path)
+    scanner = scan.Scanner(tmp_path, tmp_path if reachable else tmp_path / 'away')
     scanner.finish(code)
     assert (scanner.job, scanner.not_before > 0) == (job, waits)
