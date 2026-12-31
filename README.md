@@ -11,12 +11,18 @@ order.
 
 ## Install
 
-| System       | Steps                                                                                              |
-| ------------ | -------------------------------------------------------------------------------------------------- |
-| Windows      | Rename `photos-screensaver.exe` to `photos-screensaver.scr`, right-click it and choose **Install** |
-| Linux, macOS | Run `photos-screensaver` for the settings and `photos-screensaver -s` for the show                 |
+Download the file for your system from the [releases page](https://github.com/SamuelWest/photos-screensaver/releases)
+and unpack it into a folder where it can stay.
 
-To build it yourself, install [Rust](https://rustup.rs) and run `cargo build --release`.
+| System                       | Steps                                                                              |
+| ---------------------------- | ---------------------------------------------------------------------------------- |
+| Windows                      | Right-click `photos-screensaver.scr` and choose **Install**                        |
+| Linux, macOS (Apple silicon) | Run `photos-screensaver` for the settings and `photos-screensaver -s` for the show |
+
+The program is not signed, so Windows and macOS may warn about an unknown publisher.
+
+To build it yourself, install [Rust](https://rustup.rs) and run `cargo build --release`. On Windows, rename the
+`photos-screensaver.exe` in `target/release` to `photos-screensaver.scr`.
 
 The first start asks for the photo folder. It can be on a network share. If the share goes offline, the current photo
 stays until the share is back.
@@ -120,3 +126,14 @@ copy `.env.example` to `.env` yourself. Then double-click a shortcut:
   minutes. It stops when somebody is back, or when another program keeps the graphics card busy.
 - The task starts when you sign in, because only then can it reach a network share.
 - `local/jobs.txt` can list the folders to scan first, one per line. Without it, the scan covers the whole photo folder.
+
+## Releasing a version
+
+Set `version` in `Cargo.toml`, build once so that `Cargo.lock` follows, and commit. Then push a tag of the same version:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub then tests and builds the program for each system, and publishes the downloads.
