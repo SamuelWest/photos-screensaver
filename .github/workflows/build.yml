@@ -57,7 +57,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       # Otherwise the program needs a Microsoft library that a new Windows PC does not have.
-      RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
