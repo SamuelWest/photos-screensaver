@@ -103,8 +103,8 @@ settings to use it.
 ## Scoring photos while the PC is free
 
 `scripts/facet` holds a scheduled task for a Windows PC that runs Facet. It scores photos while nobody uses the PC, and
-writes a new scores file every hour that a scan runs. Copy `.env.example` to `.env`, fill in both folders, and
-double-click a shortcut:
+writes a new scores file every hour that a scan runs. Fill in **Facet folder** in the settings, which writes `.env`, or
+copy `.env.example` to `.env` yourself. Then double-click a shortcut:
 
 | Shortcut                    | What it does                                                        |
 | --------------------------- | ------------------------------------------------------------------- |

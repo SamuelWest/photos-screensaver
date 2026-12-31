@@ -7,6 +7,7 @@ mod history;
 mod library;
 mod loader;
 mod ratings;
+mod scan_env;
 mod settings;
 mod show;
 
@@ -21,6 +22,7 @@ use eframe::{App, Frame, NativeOptions};
 use egui::{Color32, Context, CursorIcon, Ui, ViewportBuilder, ViewportCommand, ViewportId};
 
 use config::Config;
+use scan_env::ScanEnv;
 use settings::{LOG_FILE, Settings};
 use show::{OPENING, Show};
 use simplelog::{ConfigBuilder, LevelFilter, WriteLogger};
@@ -163,6 +165,8 @@ fn main() -> eframe::Result {
     eframe::run_native(
         NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(ConfigWindow(Config::new(settings, local, error, &cc.egui_ctx))))),
+        Box::new(move |cc| {
+            Ok(Box::new(ConfigWindow(Config::new(settings, local, ScanEnv::find(), error, &cc.egui_ctx))))
+        }),
     )
 }

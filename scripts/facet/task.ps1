@@ -34,7 +34,7 @@ function Show-Scan {
 switch ($Action) {
     'create' {
         $settings = Join-Path $PSScriptRoot '.env'
-        if (-not (Test-Path $settings)) { throw 'Copy .env.example to .env and fill in the folders first.' }
+        if (-not (Test-Path $settings)) { throw 'Fill in the Facet folder in the screensaver settings, or copy .env.example to .env, first.' }
         $folder = (Get-Content $settings -Encoding utf8 | Select-String '^FACET_FOLDER=(.+)$').Matches[0].Groups[1].Value
         $python = Join-Path $folder 'venv\Scripts\pythonw.exe'
         if (-not (Test-Path $python)) { throw "There is no $python." }

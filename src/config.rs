@@ -8,11 +8,14 @@ use egui::{Button, CentralPanel, Checkbox, DragValue, Grid, Label, ScrollArea, U
 
 use crate::library::{self, Metric, SCORES_FILE};
 use crate::ratings::RATINGS_FILE;
+use crate::scan_env::ScanEnv;
 use crate::settings::{Fit, LOG_FILE, Settings};
 
 pub struct Config {
     settings: Settings,
     local: PathBuf,
+    /// None when the scripts for Facet are not there.
+    scan_env: Option<ScanEnv>,
     metrics: Vec<Metric>,
     /// What was found in the photo folder.
     status: String,
@@ -44,10 +47,17 @@ fn open_text(file: &Path, missing: &str) -> Option<String> {
 }
 
 impl Config {
-    pub fn new(settings: Settings, local: PathBuf, error: Option<String>, ctx: &egui::Context) -> Self {
+    pub fn new(
+        settings: Settings,
+        local: PathBuf,
+        scan_env: Option<ScanEnv>,
+        error: Option<String>,
+        ctx: &egui::Context,
+    ) -> Self {
         let mut config = Self {
             settings,
             local,
+            scan_env,
             metrics: Vec::new(),
             status: String::new(),
             reading: None,
@@ -103,7 +113,8 @@ impl Config {
                 let save = ui.add_enabled(ready, Button::new("Save")).clicked();
                 let start = ui.add_enabled(ready, Button::new("Save and start")).clicked();
                 if save || start {
-                    match self.settings.save(&self.local) {
+                    let scan_env = self.scan_env.as_ref().map(|env| env.save(&self.settings.photo_folder));
+                    match self.settings.save(&self.local).and(scan_env.unwrap_or(Ok(()))) {
                         Ok(()) => (self.start, self.done) = (start, true),
                         Err(e) => self.error = Some(format!("Could not save: {e}")),
                     }
@@ -129,22 +140,9 @@ impl Config {
     fn rows(&mut self, ui: &mut Ui) {
         let title = ui.label("Photo folder");
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                let mut text = self.settings.photo_folder.display().to_string();
-                let field = ui.text_edit_singleline(&mut text).labelled_by(title.id);
-                if field.changed() {
-                    // "Copy as path" in Windows adds quotes.
-                    self.settings.photo_folder = text.trim().trim_matches('"').into();
-                }
-                let chosen = ui.button("Browse...").clicked().then(|| rfd::FileDialog::new().pick_folder()).flatten();
-                let changed = chosen.is_some();
-                if let Some(folder) = chosen {
-                    self.settings.photo_folder = folder;
-                }
-                if changed || field.changed() {
-                    self.read_folder(ui.ctx());
-                }
-            });
+            if folder_field(ui, title.id, &mut self.settings.photo_folder) {
+                self.read_folder(ui.ctx());
+            }
             if self.unreadable {
                 ui.colored_label(ui.visuals().error_fg_color, &self.status);
             } else {
@@ -154,6 +152,18 @@ impl Config {
         ui.end_row();
 
         let found = !self.metrics.is_empty();
+        if let Some(env) = &mut self.scan_env {
+            let title = ui.label("Facet folder");
+            ui.vertical(|ui| {
+                folder_field(ui, title.id, &mut env.facet_folder);
+                if let Some(problem) = env.problem() {
+                    ui.colored_label(ui.visuals().error_fg_color, problem);
+                } else {
+                    ui.weak("For scoring photos. After a change, run Create or update task.cmd in scripts/facet");
+                }
+            });
+            ui.end_row();
+        }
         ui.label("Facet scores");
         ui.vertical(|ui| {
             ui.add_enabled(found, Checkbox::new(&mut self.settings.facet, "Use them to choose and order photos"));
@@ -290,6 +300,25 @@ impl Config {
     }
 }
 
+/// A box for a folder's path, with a button to choose one. Returns whether the folder changed.
+fn folder_field(ui: &mut Ui, title: egui::Id, folder: &mut PathBuf) -> bool {
+    ui.horizontal(|ui| {
+        let mut text = folder.display().to_string();
+        let typed = ui.text_edit_singleline(&mut text).labelled_by(title).changed();
+        if typed {
+            // "Copy as path" in Windows adds quotes.
+            *folder = text.trim().trim_matches('"').into();
+        }
+        let chosen = ui.button("Browse...").clicked().then(|| rfd::FileDialog::new().pick_folder()).flatten();
+        let changed = typed || chosen.is_some();
+        if let Some(chosen) = chosen {
+            *folder = chosen;
+        }
+        changed
+    })
+    .inner
+}
+
 /// Which memories to show, and how often.
 fn memories(ui: &mut Ui, settings: &mut Settings) {
     ui.checkbox(&mut settings.on_this_day, "On this day");
@@ -335,7 +364,12 @@ mod tests {
         let builder = Harness::builder().with_size([680.0, 760.0]).wgpu();
         let mut window = builder.build_ui_state(
             move |ui, config: &mut Option<Config>| {
-                config.get_or_insert_with(|| Config::new(settings.clone(), local.clone(), None, ui.ctx())).ui(ui);
+                config
+                    .get_or_insert_with(|| {
+                        let scan_env = Some(ScanEnv::read(local.join(".env")));
+                        Config::new(settings.clone(), local.clone(), scan_env, None, ui.ctx())
+                    })
+                    .ui(ui);
             },
             None,
         );
@@ -365,6 +399,27 @@ mod tests {
             window.get_by_label_contains(status);
         }
         assert_eq!(window.state().as_ref().unwrap().settings.photo_folder, folder.path().join(""));
+    }
+
+    #[test]
+    fn the_facet_folder_is_saved_for_the_scripts() {
+        let folder = tempfile::tempdir().unwrap();
+        let env = folder.path().join(".env");
+        std::fs::write(&env, "# Mine\nFACET_FOLDER=old\n").unwrap();
+        let mut window = window(folder.path());
+        window.get_by_label("There is no facet.py in this folder");
+        std::fs::write(folder.path().join("facet.py"), "").unwrap();
+        window.get_by_label("Facet folder").focus();
+        window.run();
+        window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        window.event(egui::Event::Paste(folder.path().display().to_string()));
+        window.run();
+        assert!(window.query_by_label("There is no facet.py in this folder").is_none());
+        window.get_by_label("Save").click();
+        window.run_steps(3);
+        let photos = window.state().as_ref().unwrap().settings.photo_folder.display().to_string();
+        let saved = std::fs::read_to_string(env).unwrap();
+        assert_eq!(saved, format!("# Mine\nFACET_FOLDER={}\nPHOTO_FOLDER={photos}\n", folder.path().display()));
     }
 
     #[test]
