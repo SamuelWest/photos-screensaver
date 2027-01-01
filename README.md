@@ -66,14 +66,35 @@ not say which way is up.
 
 ## Scores
 
-`facet-scores.parquet` belongs at the top of the photo folder. To write it from Facet's database, run this in Facet's
-folder with Facet's Python:
+`facet-scores.parquet` belongs at the top of the photo folder. Facet can write it, and so can any other program.
 
-```bash
-python path/to/photos-screensaver/scripts/facet/export_scores.py PHOTO_FOLDER
-```
+### Exporting from Facet
 
-Any other program can write the file too:
+1. Clone this repository on the computer that runs Facet. The script needs nothing installed beyond Facet itself.
+
+1. Score the photos with Facet.
+
+1. In Facet's folder, run the script with Facet's Python. On Windows:
+
+   ```powershell
+   venv\Scripts\python path\to\photos-screensaver\scripts\facet\export_scores.py PHOTO_FOLDER
+   ```
+
+   On Linux and macOS:
+
+   ```bash
+   venv/bin/python path/to/photos-screensaver/scripts/facet/export_scores.py PHOTO_FOLDER
+   ```
+
+Write `PHOTO_FOLDER` the way Facet scanned it. For example, if Facet scanned `\\server\photos`, a drive letter for the
+same folder finds no photos. The script says how many photos it wrote.
+
+Run it again after each scan. On Windows, the scheduled task [below](#scoring-photos-while-the-pc-is-free) does that by
+itself.
+
+### Writing the file yourself
+
+The file is a Parquet table with these columns:
 
 | Column               | Type         | Content                                                                       |
 | -------------------- | ------------ | ----------------------------------------------------------------------------- |
