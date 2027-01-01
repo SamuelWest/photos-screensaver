@@ -36,8 +36,8 @@ switch ($Action) {
         $settings = Join-Path $PSScriptRoot '.env'
         if (-not (Test-Path $settings)) { throw 'Fill in the Facet folder in the screensaver settings, or copy .env.example to .env, first.' }
         $lines = Get-Content $settings -Encoding utf8
-        foreach ($name in 'FACET_FOLDER', 'PHOTO_FOLDER') {
-            if (-not ($lines -match "^$name=\s*\S")) { throw "$name is empty in $settings." }
+        foreach ($setting in 'FACET_FOLDER', 'PHOTO_FOLDER') {
+            if (-not ($lines -match "^$setting=\s*\S")) { throw "$setting is empty in $settings." }
         }
         $folder = ($lines | Select-String '^FACET_FOLDER=(.+)$').Matches[0].Groups[1].Value.Trim()
         $python = Join-Path $folder 'venv\Scripts\pythonw.exe'
